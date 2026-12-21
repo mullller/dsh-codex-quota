@@ -1,0 +1,6 @@
+# Inserts the Codex quota plugin row. The single row mounts both halves:
+# the host side exposes the loopback quota API, the client side renders the
+# header badge and details dialog.
+- insert:
+    - id: codex-quota
+      name: 'dsh-codex-quota'

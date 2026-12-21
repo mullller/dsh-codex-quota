@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Codex 额度徽标",
+    "description": "在对话页顶栏显示 ChatGPT Plus / Pro 的 Codex 剩余额度（5 小时与每周窗口），点击可查看详情和手动刷新。宿主侧读取本机 Codex CLI 的登录文件 ~/.codex/auth.json 并查询 ChatGPT 用量接口，令牌不会离开宿主。页面可见时每 60 秒自动刷新。需要先在本机用 Codex CLI 登录；额度只读展示，令牌刷新仍由 Codex CLI 负责。"
+  }
+}

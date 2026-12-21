@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Codex quota badge",
+    "description": "Shows the remaining ChatGPT Plus / Pro Codex quota (5-hour and weekly windows) as a compact badge in the conversation header, with a details dialog and manual refresh. The host side reads the local Codex CLI login at ~/.codex/auth.json and queries the ChatGPT usage endpoint; the token never leaves the host. The badge refreshes every 60 seconds while the page is visible. Codex CLI login is required; quotas are shown read-only and token refresh is left to the Codex CLI."
+  }
+}

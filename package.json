@@ -1,0 +1,55 @@
+{
+  "name": "dsh-codex-quota",
+  "version": "0.1.0",
+  "description": "Shows the remaining ChatGPT / Codex subscription quota (5-hour and weekly windows) in the DSH conversation header, read from the local Codex CLI login.",
+  "license": "MIT",
+  "author": "mullller",
+  "homepage": "https://github.com/mullller/dsh-codex-quota#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mullller/dsh-codex-quota.git"
+  },
+  "bugs": {
+    "url": "https://github.com/mullller/dsh-codex-quota/issues"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "codex",
+    "chatgpt",
+    "quota",
+    "usage"
+  ],
+  "engines": {
+    "dsh": ">=0.3.0-rc.4"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE",
+    "test"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" role="img" aria-label="Codex quota">
+  <circle cx="18" cy="18" r="11.5" fill="none" stroke="#4d6bfe" stroke-opacity="0.22" stroke-width="3.6"/>
+  <path d="M18 6.5 A11.5 11.5 0 1 1 7.6 24" fill="none" stroke="#4d6bfe" stroke-width="3.6" stroke-linecap="round"/>
+  <path d="M19.6 11.6 L14.2 19 H17.6 L16.4 24.4 L21.8 17 H18.4 Z" fill="#4d6bfe"/>
+</svg>
