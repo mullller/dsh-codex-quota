@@ -1,6 +1,6 @@
 {
   "name": "dsh-codex-quota",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Shows the remaining ChatGPT / Codex subscription quota (5-hour and weekly windows) in the DSH conversation header, read from the local Codex CLI login.",
   "license": "MIT",
   "author": "mullller",

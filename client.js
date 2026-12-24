@@ -10,7 +10,6 @@ window.__ModuleLoader__.load({
     const POLL_MS = 60000
     const FRESH_MS = 30000
     const STALE_FORCE_MS = 120000
-    const TRANSIENT_ERRORS = new Set(['network', 'timeout', 'unreachable', 'rate-limited', 'upstream', 'unknown', 'method-not-allowed'])
 
     const zh = {
       'pill.label': 'Codex 剩余额度',
@@ -34,6 +33,11 @@ window.__ModuleLoader__.load({
       'panel.updated': '更新于 {time}',
       'panel.source': '每 60 秒自动刷新 · 数据仅保存在本机',
       'panel.stale': '刷新失败，显示的是上次成功获取的数据。',
+      'panel.window.unknown': '未知周期',
+      'error.denied.title': '额度访问受限',
+      'error.denied.body': 'ChatGPT 拒绝了本次请求，请检查账号访问权限或稍后重试。',
+      'error.changed.title': '登录信息已变更',
+      'error.changed.body': '请刷新以查看当前账号的额度。',
       'panel.window.5h': '5 小时窗口',
       'panel.window.week': '每周窗口',
       'panel.window.hours': '{hours} 小时窗口',
@@ -75,6 +79,11 @@ window.__ModuleLoader__.load({
       'panel.updated': 'Updated {time}',
       'panel.source': 'Refreshes every 60 s · data stays on this machine',
       'panel.stale': 'Refresh failed; showing the last successful reading.',
+      'panel.window.unknown': 'Unknown window',
+      'error.denied.title': 'Access denied',
+      'error.denied.body': 'ChatGPT denied the request. Check account access or retry later.',
+      'error.changed.title': 'Login changed',
+      'error.changed.body': 'Refresh to see the current account quota.',
       'panel.window.5h': '5-hour window',
       'panel.window.week': 'Weekly window',
       'panel.window.hours': '{hours}-hour window',
@@ -244,19 +253,19 @@ window.__ModuleLoader__.load({
       if (w.key === '5h') return t('pill.hour')
       if (w.key === 'week') return t('pill.week')
       const hours = windowHours(w)
-      return hours === undefined ? String(w.key) : hours + 'h'
+      return hours === undefined ? t('panel.window.unknown') : hours + 'h'
     }
 
     function longWindowLabel(w, t) {
       if (w.key === '5h') return t('panel.window.5h')
       if (w.key === 'week') return t('panel.window.week')
       const hours = windowHours(w)
-      return hours === undefined ? t('panel.window.week') : t('panel.window.hours').replace('{hours}', String(hours))
+      return hours === undefined ? t('panel.window.unknown') : t('panel.window.hours').replace('{hours}', String(hours))
     }
 
     function percent(value) {
       const number = Number(value)
-      return Number.isFinite(number) ? Math.max(0, Math.min(100, Math.round(number))) : 0
+      return Number.isFinite(number) ? Math.max(0, Math.min(100, Math.round(number * 10) / 10)) : 0
     }
 
     function toneOf(remaining) {
@@ -297,6 +306,10 @@ window.__ModuleLoader__.load({
         case 'auth-expired':
         case 'unauthorized':
           return { title: t('error.authExpired.title'), body: t('error.authExpired.body') }
+        case 'access-denied':
+          return { title: t('error.denied.title'), body: t('error.denied.body') }
+        case 'login-changed':
+          return { title: t('error.changed.title'), body: t('error.changed.body') }
         case 'rate-limited':
           return { title: t('error.rateLimited.title'), body: t('error.rateLimited.body') }
         case 'timeout':
@@ -332,13 +345,11 @@ window.__ModuleLoader__.load({
     function CodexQuotaBadge(props) {
       const t = props.t
       const [snapshot, setSnapshot] = useState(null)
-      const [staleError, setStaleError] = useState(null)
       const [refreshing, setRefreshing] = useState(false)
       const [open, setOpen] = useState(false)
       const dialogRef = useRef(null)
       const seqRef = useRef(0)
       const lastLoadRef = useRef(0)
-      const lastOkRef = useRef(null)
 
       const load = useCallback(async (force) => {
         const seq = ++seqRef.current
@@ -346,30 +357,11 @@ window.__ModuleLoader__.load({
         try {
           const body = await requestQuota(force)
           if (seq !== seqRef.current) return
-          if (body.ok === true) {
-            lastOkRef.current = body
-            setSnapshot(body)
-            setStaleError(null)
-          } else {
-            const code = body.error && typeof body.error.code === 'string' ? body.error.code : 'unknown'
-            if (lastOkRef.current !== null && TRANSIENT_ERRORS.has(code)) {
-              setSnapshot(lastOkRef.current)
-              setStaleError(code)
-            } else {
-              setSnapshot(body)
-              setStaleError(null)
-            }
-          }
+          setSnapshot(body)
           lastLoadRef.current = Date.now()
         } catch {
           if (seq !== seqRef.current) return
-          if (lastOkRef.current !== null) {
-            setSnapshot(lastOkRef.current)
-            setStaleError('unreachable')
-          } else {
-            setSnapshot({ ok: false, provider: 'codex', planType: null, windows: [], credits: null, fetchedAt: Date.now(), error: { code: 'unreachable' } })
-            setStaleError(null)
-          }
+          setSnapshot({ ok: false, provider: 'codex', planType: null, windows: [], credits: null, fetchedAt: Date.now(), error: { code: 'unreachable' } })
           lastLoadRef.current = Date.now()
         } finally {
           if (seq === seqRef.current) setRefreshing(false)
@@ -434,7 +426,8 @@ window.__ModuleLoader__.load({
       const ok = snapshot !== null && snapshot.ok === true
       const failed = snapshot !== null && snapshot.ok === false
       const windows = ok && Array.isArray(snapshot.windows) ? snapshot.windows : []
-      const stale = ok && staleError !== null
+      const staleError = snapshot?.staleError
+      const stale = ok && Boolean(staleError)
       const errorCode = failed && snapshot.error ? snapshot.error.code : undefined
       const loading = snapshot === null
       const baseTone = loading ? 'idle' : ok ? toneOf(lowestRemaining(windows)) : (errorCode === 'not-signed-in' ? 'idle' : 'danger')

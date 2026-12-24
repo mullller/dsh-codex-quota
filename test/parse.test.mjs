@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { homedir } from 'node:os'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import {
@@ -79,4 +80,88 @@ test('loopback guard accepts same-origin loopback and refuses the rest', () => {
   assert.equal(isLoopbackRequest(request({ headers: { host: '127.0.0.1:55592', 'x-forwarded-for': '1.2.3.4' } })), false)
   assert.equal(isLoopbackRequest(request({ socket: { remoteAddress: '10.0.0.8' } })), false)
   assert.equal(isLoopbackRequest(request({ headers: { host: 'example.com' } })), false)
+})
+
+test('invalid percentages never become full quota and valid siblings survive', () => {
+  for (const value of [null, '', '  ', false, [], -1, 101, Infinity, 'oops']) {
+    const primary_window = { used_percent: value }
+    assert.throws(() => parseUsageResponse({ rate_limit: { primary_window } }), { code: 'unexpected-response' })
+    const secondary_window = { used_percent: '99.6', reset_at: 1e20, reset_after_seconds: null }
+    const { windows } = parseUsageResponse({ rate_limit: { primary_window, secondary_window } })
+    assert.equal(windows.length, 1)
+    assert.equal(windows[0].remainingPercent, 0.4)
+    assert.equal(windows[0].key, 'custom')
+    assert.equal(windows[0].resetAt, null)
+    assert.equal(windows[0].resetAfterSeconds, null)
+  }
+})
+
+async function fixture(t, fetchImpl) {
+  const dir = await mkdtemp(path.join(tmpdir(), 'quota-test-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const authFile = path.join(dir, 'auth.json')
+  const login = (account_id, access_token = 'fake-token') =>
+    writeFile(authFile, JSON.stringify({ account_id, access_token }))
+  await login('first')
+  return { login, ...createCodexQuotaService({ authFile, fetchImpl }) }
+}
+
+function usage(used_percent) {
+  return Response.json({ rate_limit: { primary_window: { used_percent } } })
+}
+
+test('upstream login errors, access denial and throttling stay distinct', async t => {
+  let status
+  const { load } = await fixture(t, () => new Response(null, { status }))
+  for (const [value, code] of [[401, 'auth-expired'], [403, 'access-denied'], [429, 'rate-limited']]) {
+    status = value
+    assert.equal((await load(true)).error.code, code)
+  }
+})
+
+test('cache is scoped to both account and token, including logout', async t => {
+  let calls = 0
+  const { login, load } = await fixture(t, () => usage(++calls))
+  const original = await load()
+  assert.deepEqual(await load(), original)
+  assert.doesNotMatch(JSON.stringify(original), /fake-token|first/)
+  await login('second')
+  assert.equal((await load()).windows[0].usedPercent, 2)
+  await login('second', 'replacement')
+  assert.equal((await load()).windows[0].usedPercent, 3)
+  await login('second', null)
+  assert.equal((await load()).error.code, 'not-signed-in')
+  assert.equal(calls, 3)
+})
+
+test('late response cannot overwrite the next account cache', async t => {
+  const started = Promise.withResolvers()
+  const pending = Promise.withResolvers()
+  const { login, load } = await fixture(t, (_, { headers }) => {
+    if (headers['chatgpt-account-id'] === 'second') return usage(80)
+    started.resolve()
+    return pending.promise
+  })
+  const first = load()
+  await started.promise
+  await login('second')
+  assert.equal((await load()).windows[0].remainingPercent, 20)
+  pending.resolve(usage(10))
+  assert.equal((await first).error.code, 'login-changed')
+  assert.equal((await load()).windows[0].remainingPercent, 20)
+})
+
+test('temporary failures keep the original timestamp only for the same login', async t => {
+  let status = 200
+  const { login, load } = await fixture(t, () => {
+    if (!status) throw new Error('offline')
+    return status === 200 ? usage(10) : new Response(null, { status })
+  })
+  const original = await load()
+  status = 429
+  assert.deepEqual(await load(true), { ...original, staleError: 'rate-limited' })
+  status = 0
+  assert.deepEqual(await load(true), { ...original, staleError: 'network' })
+  await login('second')
+  assert.equal((await load()).error.code, 'network')
 })

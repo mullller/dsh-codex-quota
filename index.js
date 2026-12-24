@@ -6,6 +6,7 @@
  * never leaves the host; only percentages, reset times and plan type are
  * returned to the browser.
  */
+import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
@@ -84,21 +85,27 @@ function windowKey(seconds) {
   return 'custom'
 }
 
+function numeric(value) {
+  if (typeof value === 'number') return value
+  return nonEmptyString(value) === undefined ? NaN : Number(value)
+}
+
 function readWindow(raw) {
   if (!isRecord(raw)) return undefined
-  const used = Number(raw.used_percent)
-  if (!Number.isFinite(used)) return undefined
+  const used = numeric(raw.used_percent)
+  if (!Number.isFinite(used) || used < 0 || used > 100) return undefined
   const usedPercent = clampPercent(used)
-  const secondsValue = Number(raw.limit_window_seconds)
+  const secondsValue = numeric(raw.limit_window_seconds)
   const windowSeconds = Number.isFinite(secondsValue) && secondsValue > 0 ? secondsValue : undefined
-  const resetValue = Number(raw.reset_at)
-  const resetAfterValue = Number(raw.reset_after_seconds)
+  const resetValue = numeric(raw.reset_at)
+  const resetAfterValue = numeric(raw.reset_after_seconds)
+  const resetDate = new Date(resetValue * 1000)
   return {
     key: windowKey(windowSeconds),
     windowSeconds: windowSeconds ?? null,
     usedPercent,
     remainingPercent: clampPercent(100 - used),
-    resetAt: Number.isFinite(resetValue) && resetValue > 0 ? new Date(resetValue * 1000).toISOString() : null,
+    resetAt: resetValue > 0 && Number.isFinite(resetDate.getTime()) ? resetDate.toISOString() : null,
     resetAfterSeconds: Number.isFinite(resetAfterValue) && resetAfterValue >= 0 ? Math.round(resetAfterValue) : null,
   }
 }
@@ -152,27 +159,31 @@ export function createCodexQuotaService(options = {}) {
     : DEFAULT_CACHE_TTL_MS
   const fetchImpl = options.fetchImpl ?? fetch
   const timeoutMs = Number.isFinite(Number(options.timeoutMs)) ? Number(options.timeoutMs) : REQUEST_TIMEOUT_MS
-  let cached
-  let inflight
+  let session
 
-  async function probe() {
+  async function readAuth() {
+    let raw
     try {
-      let raw
-      try {
-        raw = await readFile(authFile, 'utf8')
-      } catch (error) {
-        if (error && error.code === 'ENOENT') throw new QuotaError('not-signed-in')
-        throw new QuotaError('auth-file-invalid')
-      }
-      let document
-      try {
-        document = JSON.parse(raw)
-      } catch {
-        throw new QuotaError('auth-file-invalid')
-      }
-      const auth = parseAuthDocument(document)
-      const expiry = jwtExpiry(auth.accessToken)
-      if (expiry !== undefined && expiry * 1000 <= Date.now()) throw new QuotaError('auth-expired')
+      raw = await readFile(authFile, 'utf8')
+    } catch (error) {
+      if (error && error.code === 'ENOENT') throw new QuotaError('not-signed-in')
+      throw new QuotaError('auth-file-invalid')
+    }
+    let document
+    try {
+      document = JSON.parse(raw)
+    } catch {
+      throw new QuotaError('auth-file-invalid')
+    }
+    const auth = parseAuthDocument(document)
+    const expiry = jwtExpiry(auth.accessToken)
+    if (expiry !== undefined && expiry * 1000 <= Date.now()) throw new QuotaError('auth-expired')
+    const key = createHash('sha256').update(JSON.stringify(auth)).digest('hex')
+    return { ...auth, key }
+  }
+
+  async function probe(auth) {
+    try {
       const headers = {
         authorization: `Bearer ${auth.accessToken}`,
         'user-agent': 'codex-cli',
@@ -190,7 +201,8 @@ export function createCodexQuotaService(options = {}) {
         if (error && (error.name === 'TimeoutError' || error.name === 'AbortError')) throw new QuotaError('timeout')
         throw new QuotaError('network')
       }
-      if (response.status === 401 || response.status === 403) throw new QuotaError('auth-expired')
+      if (response.status === 403) throw new QuotaError('access-denied')
+      if (response.status === 401) throw new QuotaError('auth-expired')
       if (response.status === 429) throw new QuotaError('rate-limited')
       if (!response.ok) throw new QuotaError('upstream')
       let body
@@ -206,21 +218,36 @@ export function createCodexQuotaService(options = {}) {
   }
 
   async function load(force = false) {
-    const now = Date.now()
-    if (!force && cached !== undefined) {
-      const ttl = cached.ok ? cacheTtlMs : ERROR_CACHE_TTL_MS
-      if (now - cached.fetchedAt < ttl) return cached
+    try {
+      const auth = await readAuth()
+      if (session?.key !== auth.key) session = { key: auth.key }
+      const current = session
+      if (current.inflight) return current.inflight
+      if (!force && current.cached) {
+        const ttl = current.cached.ok && !current.cached.staleError ? cacheTtlMs : ERROR_CACHE_TTL_MS
+        if (Date.now() - current.checkedAt < ttl) return current.cached
+      }
+
+      current.inflight = probe(auth).then(async (snapshot) => {
+        // A login change during the upstream request invalidates its result.
+        if ((await readAuth()).key !== current.key || current !== session) {
+          if (session === current) session = undefined
+          return errorSnapshot('login-changed')
+        }
+        current.checkedAt = Date.now()
+        const transient = ['network', 'timeout', 'rate-limited', 'upstream'].includes(snapshot.error?.code)
+        current.cached = transient && current.cached?.ok
+          ? { ...current.cached, staleError: snapshot.error.code }
+          : snapshot
+        return current.cached
+      }).finally(() => {
+        current.inflight = undefined
+      })
+      return await current.inflight
+    } catch (error) {
+      session = undefined
+      return errorSnapshot(error instanceof QuotaError ? error.code : 'unknown')
     }
-    if (inflight !== undefined) return inflight
-    inflight = probe()
-      .then((snapshot) => {
-        cached = snapshot
-        return snapshot
-      })
-      .finally(() => {
-        inflight = undefined
-      })
-    return inflight
   }
 
   return { load, authFile, cacheTtlMs }
